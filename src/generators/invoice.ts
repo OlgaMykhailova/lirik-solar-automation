@@ -1,14 +1,15 @@
 import { AlignmentType, Document, Packer, TableRow } from "docx";
-import { CUSTOMER } from "../data/fop.js";
 import type { DocData } from "../types.js";
 import { formatKop, totalKop } from "../utils/money.js";
 import { amountInWords, longDate } from "../utils/words.js";
 import { PAGE, cell, para, run, scaleWidths, table } from "./shared.js";
 
-const NOTICE =
+const NOTICE_GOODS =
   "Увага! Оплата цього рахунку означає погодження з умовами поставки товарів. Повідомлення про оплату є обов'язковим, в іншому випадку не гарантується наявність товарів на складі. Товар відпускається за фактом надходження коштів на п/р Постачальника, самовивозом, за наявності довіренності та паспорта.";
+const NOTICE_SERVICES =
+  "Увага! Оплата цього рахунку означає погодження з умовами надання послуг (виконання робіт). Повідомлення про оплату є обов'язковим.";
 
-export async function generateInvoice(data: DocData): Promise<Buffer> {
+export async function generateInvoice(data: DocData, { services = false } = {}): Promise<Buffer> {
   const { fop, items } = data;
   const total = totalKop(items);
   const totalText = formatKop(total);
@@ -32,7 +33,8 @@ export async function generateInvoice(data: DocData): Promise<Buffer> {
   ]);
 
   const w = scaleWidths([4, 35, 13, 13, 17, 18]);
-  const head = ["№", "Товар", "Кількість, шт", "Од.виміру", "Ціна без ПДВ, грн", "Сума без ПДВ, грн"];
+  const head = ["№", services ? "Найменування робіт (послуг)" : "Товар", services ? "Кількість" : "Кількість, шт", "Од.виміру", "Ціна без ПДВ, грн", "Сума без ПДВ, грн"];
+  const unit = services ? "послуга" : "шт.";
   const rows = [
     new TableRow({ tableHeader: true, children: head.map((h, i) => cell(h, w[i]!, 20, { bold: true, align: AlignmentType.CENTER })) }),
     ...items.map(
@@ -42,7 +44,7 @@ export async function generateInvoice(data: DocData): Promise<Buffer> {
             cell(String(idx + 1), w[0]!, 20, { align: AlignmentType.CENTER }),
             cell(it.name, w[1]!, 20),
             cell(String(it.qty), w[2]!, 20, { align: AlignmentType.CENTER }),
-            cell("шт.", w[3]!, 20, { align: AlignmentType.CENTER }),
+            cell(unit, w[3]!, 20, { align: AlignmentType.CENTER }),
             cell(formatKop(it.priceKop), w[4]!, 20, { align: AlignmentType.RIGHT }),
             cell(formatKop(it.sumKop), w[5]!, 20, { align: AlignmentType.RIGHT }),
           ],
@@ -56,13 +58,13 @@ export async function generateInvoice(data: DocData): Promise<Buffer> {
       {
         properties: { page: PAGE },
         children: [
-          para(NOTICE, { size: 18, after: 160 }),
+          para(services ? NOTICE_SERVICES : NOTICE_GOODS, { size: 18, after: 160 }),
           payment,
           para(`Рахунок на оплату № ${data.number} від ${longDate(data.date)}`, { size: 28, bold: true, before: 600, after: 160 }),
           para([run("Виконавець: ", 22, true), run(fopLine, 22)]),
           para(`Ідентифікаційний номер ${fop.taxId}${phone}`, { size: 22 }),
           para(`п/р ${fop.iban} у банку ${fop.bank}`, { size: 22 }),
-          para([run("Замовник: ", 22, true), run(CUSTOMER, 22)], { after: 720 }),
+          para([run("Замовник: ", 22, true), run(data.customer, 22)], { after: 720 }),
           table(w, rows),
           para([run(`Всього, без ПДВ: ${totalText}`, 22, true)], { align: AlignmentType.RIGHT, before: 120 }),
           para(`Всього найменувань ${items.length} шт, на ${totalText} грн.`, { size: 22, before: 120, after: 0 }),

@@ -1,5 +1,4 @@
 import JSZip from "jszip";
-import { CUSTOMER } from "../data/fop.js";
 import type { DocData, PricedItem } from "../types.js";
 import { kyivDateParts } from "../utils/words.js";
 import { WARRANTY_TEMPLATE_B64 } from "./warranty-template.js";
@@ -45,7 +44,7 @@ export function fillWarranty(xml: string, data: DocData): string {
 
   const [, be] = paragraphBounds(out, "<w:t>Покупець</w:t>");
   const buyerEnd = be - "</w:p>".length;
-  out = out.slice(0, buyerEnd) + `<w:r><w:t>${escapeXml(CUSTOMER)}</w:t></w:r>` + out.slice(buyerEnd);
+  out = out.slice(0, buyerEnd) + `<w:r><w:t>${escapeXml(data.customer)}</w:t></w:r>` + out.slice(buyerEnd);
 
   const first = must(out.indexOf("Гібридний сонячний інвертор "), "першого рядка обладнання");
   const rowStart = must(out.lastIndexOf("<w:tr ", first), "початку рядка обладнання");

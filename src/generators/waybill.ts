@@ -1,5 +1,5 @@
 import { AlignmentType, Document, Packer, PageBreak, Paragraph, TableRow, TextRun, type Table } from "docx";
-import { CUSTOMER, PLACE } from "../data/fop.js";
+import { PLACE } from "../data/fop.js";
 import type { DocData } from "../types.js";
 import { formatKop, totalKop } from "../utils/money.js";
 import { amountInWords, longDate } from "../utils/words.js";
@@ -34,7 +34,7 @@ function block(data: DocData): (Paragraph | Table)[] {
     para([run("Постачальник: ", S, true), run(`ФІЗИЧНА ОСОБА-ПІДПРИЄМЕЦЬ ${fop.fullName}`, S)], { after: 20 }),
     para(`Ідентифікаційний номер ${fop.taxId}`, { size: S, after: 20 }),
     para(`п/р ${fop.iban} у банку ${fop.bank}`, { size: S, after: 40 }),
-    para([run("Покупець: ", S, true), run(CUSTOMER, S)], { after: 480 }),
+    para([run("Покупець: ", S, true), run(data.customer, S)], { after: 480 }),
     table(w, rows),
     para([run(`Всього: ${totalText}`, S, true)], { align: AlignmentType.RIGHT, before: 80 }),
     para(`Всього найменувань ${items.length} шт, на ${totalText} грн.`, { size: S, before: 60, after: 0 }),

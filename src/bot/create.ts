@@ -1,7 +1,8 @@
 import { Bot, InlineKeyboard, type Context } from "grammy";
 import type { CounterStore } from "../data/counters.js";
 import { nextDocNumber } from "../data/counters.js";
-import { FOPS } from "../data/fop.js";
+import { CUSTOMER, FOPS } from "../data/fop.js";
+import { generateAct } from "../generators/act.js";
 import { generateInvoice } from "../generators/invoice.js";
 import { generateWarranty } from "../generators/warranty.js";
 import { generateWaybill } from "../generators/waybill.js";
@@ -10,10 +11,17 @@ import { formatKop, parseQty, priceInKop, priceItems, totalKop } from "../utils/
 import type { Session, SessionStore } from "./session.js";
 import type { SendDocument } from "./telegram.js";
 
-const DOC_LABEL: Record<DocType, string> = { invoice: "рахунок", waybill: "накладну" };
+const DOC_LABEL: Record<DocType, string> = { invoice: "рахунок", waybill: "накладну", services: "рахунок і акт" };
+const DOC_TITLE: Record<DocType, string> = { invoice: "рахунок на оплату", waybill: "видаткова накладна", services: "рахунок на оплату + акт виконаних робіт" };
+const MAX_CUSTOMER = 300;
 
 const mainMenu = () =>
-  new InlineKeyboard().text("Згенерувати рахунок", "doc:invoice").row().text("Згенерувати накладну", "doc:waybill");
+  new InlineKeyboard()
+    .text("Рахунок на товари", "doc:invoice")
+    .row()
+    .text("Накладна на товари", "doc:waybill")
+    .row()
+    .text("Рахунок + акт на послуги", "doc:services");
 const fopMenu = () =>
   new InlineKeyboard()
     .text(FOPS.neskhodovskyi.buttonLabel, "fop:neskhodovskyi")
@@ -22,8 +30,16 @@ const fopMenu = () =>
     .row()
     .text("Скасувати", "cancel");
 const cancelOnly = () => new InlineKeyboard().text("Скасувати", "cancel");
-const moreMenu = () =>
-  new InlineKeyboard().text("Додати ще товар", "more:add").row().text("Всі товари введені", "more:next").row().text("Скасувати", "cancel");
+const customerMenu = () =>
+  new InlineKeyboard().text(CUSTOMER, "cust:end").text("Ввести назву", "cust:name").row().text("Скасувати", "cancel");
+const qtyMenu = () => new InlineKeyboard().text("1", "qty:1").row().text("Скасувати", "cancel");
+const moreMenu = (s: Session) =>
+  new InlineKeyboard()
+    .text(isServices(s) ? "Додати ще послугу" : "Додати ще товар", "more:add")
+    .row()
+    .text(isServices(s) ? "Всі послуги введені" : "Всі товари введені", "more:next")
+    .row()
+    .text("Скасувати", "cancel");
 const warrantyMenu = () =>
   new InlineKeyboard().text("Так", "warranty:yes").text("Ні", "warranty:no").row().text("Скасувати", "cancel");
 const confirmMenu = () => new InlineKeyboard().text("Згенерувати", "gen").text("Скасувати", "cancel");
@@ -43,15 +59,28 @@ export function parseAllowedIds(raw: string | undefined): number[] {
     .filter((n) => Number.isInteger(n) && n > 0);
 }
 
+const isServices = (s: Session) => s.docType === "services";
+const namePrompt = (s: Session) => `Назва ${isServices(s) ? "послуги" : "товару"} №${s.items.length + 1}:`;
+
+async function askItemName(ctx: Context, s: Session) {
+  await ctx.reply(namePrompt(s), { reply_markup: cancelOnly() });
+}
+
+async function askPrice(ctx: Context, s: Session) {
+  await ctx.reply(isServices(s) ? "Ціна за одну послугу в USD:" : "Ціна за одиницю в USD:", { reply_markup: cancelOnly() });
+}
+
 function summary(s: Session): string {
   const items = priceItems(s.items, s.rate ?? "0");
+  const unit = isServices(s) ? "посл." : "шт";
   const lines = items.map(
-    (it, i) => `${i + 1}. ${it.name}\n   ${it.qty} шт × ${formatKop(it.priceKop)} = ${formatKop(it.sumKop)} грн`,
+    (it, i) => `${i + 1}. ${it.name}\n   ${it.qty} ${unit} × ${formatKop(it.priceKop)} = ${formatKop(it.sumKop)} грн`,
   );
   const fop = FOPS[s.fopId];
   return [
-    `Документ: ${s.docType === "invoice" ? "рахунок на оплату" : "видаткова накладна"}`,
+    `Документ: ${DOC_TITLE[s.docType]}`,
     `${fop.buttonLabel}, курс ${s.rate}`,
+    `Замовник: ${s.customer ?? CUSTOMER}`,
     ...(s.docType === "waybill" ? [`Гарантійний талон: ${s.warranty ? "так" : "ні"}`] : []),
     "",
     ...lines,
@@ -95,10 +124,10 @@ export function createBot({ token, allowedIds, sessions, counters, sendDocument 
     await ctx.reply("Скасовано.", { reply_markup: mainMenu() });
   });
 
-  bot.callbackQuery(/^doc:(invoice|waybill)$/, async (ctx) => {
+  bot.callbackQuery(/^doc:(invoice|waybill|services)$/, async (ctx) => {
     await ctx.answerCallbackQuery();
     const docType = ctx.match[1] as DocType;
-    await sessions.set(ctx.from.id, { step: "name", docType, fopId: "neskhodovskyi", items: [] });
+    await sessions.set(ctx.from.id, { step: "fop", docType, fopId: "neskhodovskyi", items: [] });
     await ctx.reply(`Оберіть ФОП для документа (${DOC_LABEL[docType]}):`, { reply_markup: fopMenu() });
   });
 
@@ -106,10 +135,36 @@ export function createBot({ token, allowedIds, sessions, counters, sendDocument 
     await ctx.answerCallbackQuery();
     const s = await sessions.get(ctx.from.id);
     if (!s) return ctx.reply("Сесія застаріла.", { reply_markup: mainMenu() });
+    if (s.step !== "fop") return;
     s.fopId = ctx.match[1] as FopId;
+    s.step = "customer";
+    await sessions.set(ctx.from.id, s);
+    await ctx.reply(s.docType === "waybill" ? "Покупець:" : "Замовник:", { reply_markup: customerMenu() });
+  });
+
+  bot.callbackQuery(/^cust:(end|name)$/, async (ctx) => {
+    await ctx.answerCallbackQuery();
+    const s = await sessions.get(ctx.from.id);
+    if (!s || s.step !== "customer") return;
+    if (ctx.match[1] === "name") {
+      s.step = "customerName";
+      await sessions.set(ctx.from.id, s);
+      return ctx.reply("Введіть назву організації або ПІБ так, як має бути в документі:", { reply_markup: cancelOnly() });
+    }
+    s.customer = CUSTOMER;
     s.step = "name";
     await sessions.set(ctx.from.id, s);
-    await ctx.reply("Назва товару №1:", { reply_markup: cancelOnly() });
+    await askItemName(ctx, s);
+  });
+
+  bot.callbackQuery("qty:1", async (ctx) => {
+    await ctx.answerCallbackQuery();
+    const s = await sessions.get(ctx.from.id);
+    if (!s || s.step !== "qty") return;
+    s.draftQty = 1;
+    s.step = "price";
+    await sessions.set(ctx.from.id, s);
+    await askPrice(ctx, s);
   });
 
   bot.callbackQuery(/^more:(add|next)$/, async (ctx) => {
@@ -119,7 +174,7 @@ export function createBot({ token, allowedIds, sessions, counters, sendDocument 
     if (ctx.match[1] === "add") {
       s.step = "name";
       await sessions.set(ctx.from.id, s);
-      await ctx.reply(`Назва товару №${s.items.length + 1}:`, { reply_markup: cancelOnly() });
+      await askItemName(ctx, s);
     } else {
       s.step = "rate";
       await sessions.set(ctx.from.id, s);
@@ -144,19 +199,36 @@ export function createBot({ token, allowedIds, sessions, counters, sendDocument 
     // видаляємо сесію до генерації, щоб подвійний клік не створив дубль
     await sessions.clear(ctx.from.id);
     const fop = FOPS[s.fopId];
+    const sig = fop.signature.replace(/\.+$/, "");
     const date = new Date();
-    const number = await nextDocNumber(counters, s.fopId, s.docType, date);
-    const data: DocData = { fop, number, date, items: priceItems(s.items, s.rate) };
-    const buffer = s.docType === "invoice" ? await generateInvoice(data) : await generateWaybill(data);
-    const filename = `${s.docType === "invoice" ? "Рахунок на оплату" : "Видаткова накладна"} ${number} ${fop.signature.replace(/\.+$/, "")}.docx`;
     const chatId = ctx.chat?.id ?? ctx.from.id;
+    const items = priceItems(s.items, s.rate);
+    const customer = s.customer ?? CUSTOMER;
+
+    if (s.docType === "services") {
+      const invoiceNumber = await nextDocNumber(counters, s.fopId, "invoice", date);
+      const actNumber = await nextDocNumber(counters, s.fopId, "act", date);
+      const invoiceData: DocData = { fop, number: invoiceNumber, date, customer, items };
+      // обидва файли готуємо до надсилання, щоб не лишити рахунок без акту
+      const invoice = await generateInvoice(invoiceData, { services: true });
+      const act = await generateAct({ ...invoiceData, number: actNumber }, { invoiceNumber, invoiceDate: date });
+      await sendDocument(chatId, invoice, `Рахунок на оплату ${invoiceNumber} ${sig}.docx`, `№ ${invoiceNumber}`);
+      await sendDocument(chatId, act, `Акт виконаних робіт ${actNumber} ${sig}.docx`, `№ ${actNumber} (до рахунку № ${invoiceNumber})`);
+      await ctx.reply("Готово. Що далі?", { reply_markup: mainMenu() });
+      return;
+    }
+
+    const number = await nextDocNumber(counters, s.fopId, s.docType, date);
+    const data: DocData = { fop, number, date, customer, items };
+    const buffer = s.docType === "invoice" ? await generateInvoice(data) : await generateWaybill(data);
+    const filename = `${s.docType === "invoice" ? "Рахунок на оплату" : "Видаткова накладна"} ${number} ${sig}.docx`;
     await sendDocument(chatId, buffer, filename, `№ ${number}`);
 
     if (s.docType === "waybill" && s.warranty) {
       try {
         const warrantyNumber = await nextDocNumber(counters, s.fopId, "warranty", date);
         const warranty = await generateWarranty({ ...data, number: warrantyNumber });
-        await sendDocument(chatId, warranty, `Гарантійний талон ${warrantyNumber} ${fop.signature.replace(/\.+$/, "")}.docx`, `№ ${warrantyNumber}`);
+        await sendDocument(chatId, warranty, `Гарантійний талон ${warrantyNumber} ${sig}.docx`, `№ ${warrantyNumber}`);
       } catch (err) {
         console.error("Помилка гарантійного талона:", err);
         const reason = err instanceof Error ? err.message : String(err);
@@ -172,20 +244,28 @@ export function createBot({ token, allowedIds, sessions, counters, sendDocument 
     if (!s) return ctx.reply("Оберіть дію:", { reply_markup: mainMenu() });
 
     switch (s.step) {
+      case "customerName": {
+        if (!text) return ctx.reply("Введіть назву організації або ПІБ:");
+        if (text.length > MAX_CUSTOMER) return ctx.reply(`Назва задовга (максимум ${MAX_CUSTOMER} символів). Введіть коротше:`);
+        s.customer = text;
+        s.step = "name";
+        await sessions.set(ctx.from.id, s);
+        return askItemName(ctx, s);
+      }
       case "name": {
-        if (!text) return ctx.reply("Введіть назву товару:");
+        if (!text) return ctx.reply(isServices(s) ? "Введіть назву послуги:" : "Введіть назву товару:");
         s.draftName = text;
         s.step = "qty";
         await sessions.set(ctx.from.id, s);
-        return ctx.reply("Кількість, шт:", { reply_markup: cancelOnly() });
+        return ctx.reply(`Кількість${isServices(s) ? "" : ", шт"} (натисніть 1 або напишіть число):`, { reply_markup: qtyMenu() });
       }
       case "qty": {
         const qty = parseQty(text);
-        if (qty === null) return ctx.reply("Введіть кількість цілим числом, наприклад 2:");
+        if (qty === null) return ctx.reply("Введіть кількість цілим числом, наприклад 2:", { reply_markup: qtyMenu() });
         s.draftQty = qty;
         s.step = "price";
         await sessions.set(ctx.from.id, s);
-        return ctx.reply("Ціна за одиницю в USD:", { reply_markup: cancelOnly() });
+        return askPrice(ctx, s);
       }
       case "price": {
         if (priceInKop(text, "1") === null) return ctx.reply("Введіть ціну числом (до 2 знаків після коми), наприклад 1150 або 1150,50:");
@@ -194,7 +274,7 @@ export function createBot({ token, allowedIds, sessions, counters, sendDocument 
         delete s.draftQty;
         s.step = "more";
         await sessions.set(ctx.from.id, s);
-        return ctx.reply(`Додано товарів: ${s.items.length}. Що далі?`, { reply_markup: moreMenu() });
+        return ctx.reply(`Додано ${isServices(s) ? "послуг" : "товарів"}: ${s.items.length}. Що далі?`, { reply_markup: moreMenu(s) });
       }
       case "rate": {
         if (priceInKop("1", text) === null) return ctx.reply("Введіть курс числом (до 4 знаків після коми), наприклад 41.5:");

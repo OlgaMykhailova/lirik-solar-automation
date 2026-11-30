@@ -1,5 +1,5 @@
-export type DocType = "invoice" | "waybill";
-export type CounterType = DocType | "warranty";
+export type DocType = "invoice" | "waybill" | "services";
+export type CounterType = "invoice" | "waybill" | "warranty" | "act";
 export type FopId = "neskhodovskyi" | "drizhenko";
 
 export interface Fop {
@@ -11,6 +11,10 @@ export interface Fop {
   bank: string;
   phone?: string;
   signature: string;
+  address: string;
+  contactPhone: string;
+  email: string;
+  mfo: string;
 }
 
 export interface Item {
@@ -30,5 +34,6 @@ export interface DocData {
   fop: Fop;
   number: string;
   date: Date;
+  customer: string;
   items: PricedItem[];
 }

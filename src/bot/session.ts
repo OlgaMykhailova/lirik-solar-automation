@@ -1,12 +1,13 @@
 import { Redis } from "@upstash/redis";
 import type { DocType, FopId, Item } from "../types.js";
 
-type Step = "name" | "qty" | "price" | "more" | "rate" | "warranty" | "confirm";
+type Step = "fop" | "customer" | "customerName" | "name" | "qty" | "price" | "more" | "rate" | "warranty" | "confirm";
 
 export interface Session {
   step: Step;
   docType: DocType;
   fopId: FopId;
+  customer?: string;
   items: Item[];
   draftName?: string;
   draftQty?: number;

@@ -11,6 +11,7 @@ const data = (items = [{ name: "Інвертор Deye", qty: 1, priceUsd: "100" 
   fop: FOPS.drizhenko,
   number: "04-11-10",
   date: new Date("2026-11-04T10:00:00Z"),
+  customer: "Кінцевий споживач",
   items: priceItems(items, "41"),
 });
 

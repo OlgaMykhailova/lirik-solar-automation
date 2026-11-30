@@ -42,8 +42,9 @@ async function makeDoc(h: Awaited<ReturnType<typeof setup>>, kind: "invoice" | "
   await h.text("/start");
   await h.click(`doc:${kind}`);
   await h.click(`fop:${fop}`);
+  await h.click("cust:end");
   await h.text("Інвертор Deye");
-  await h.text("1");
+  await h.click("qty:1");
   await h.text("1150");
   await h.click("more:add");
   await h.text("Батарея Deye");
@@ -77,6 +78,7 @@ describe("діалог бота", () => {
     await h.text("/start");
     await h.click("doc:waybill");
     await h.click("fop:neskhodovskyi");
+    await h.click("cust:end");
     await h.text("Товар");
     await h.text("abc");
     await h.text("1");
@@ -152,6 +154,72 @@ describe("діалог бота", () => {
     expect(docs(h).map((d) => d.filename.split(" ")[0])).toEqual(["Видаткова"]);
     expect(texts(h).some((t) => t.startsWith("Накладну надіслано, але гарантійний талон не вдалося створити: диск недоступний"))).toBe(true);
     expect(texts(h).some((t) => t.startsWith("Готово"))).toBe(true);
+  });
+
+  async function makeServices(h: Awaited<ReturnType<typeof setup>>, fop: string, customer?: string) {
+    await h.text("/start");
+    await h.click("doc:services");
+    await h.click(`fop:${fop}`);
+    if (customer) {
+      await h.click("cust:name");
+      await h.text(customer);
+    } else {
+      await h.click("cust:end");
+    }
+    await h.text("Монтаж обладнання");
+    await h.click("qty:1");
+    await h.text("1000");
+    await h.click("more:add");
+    await h.text("Пусконалагоджувальні роботи");
+    await h.text("3");
+    await h.text("50");
+    await h.click("more:next");
+    await h.text("41,5");
+    await h.click("gen");
+  }
+
+  it("послуги: обов'язковий вибір ФОП, потім надсилає рахунок і акт, що посилається на нього", async () => {
+    const h = await setup();
+    await h.text("/start");
+    await h.click("doc:services");
+    expect(texts(h).at(-1)).toBe("Оберіть ФОП для документа (рахунок і акт):");
+    await h.text("Монтаж");
+    expect(texts(h).at(-1)).not.toMatch(/^Назва послуги/);
+
+    await makeServices(h, "neskhodovskyi");
+    const sent = docs(h);
+    expect(sent.map((d) => d.filename)).toEqual([
+      expect.stringMatching(/^Рахунок на оплату \d\d-\d\d-10 Несходовський К\.С\.docx$/),
+      expect.stringMatching(/^Акт виконаних робіт \d\d-\d\d-10 Несходовський К\.С\.docx$/),
+    ]);
+    expect(sent[1]!.caption).toMatch(/\(до рахунку № \d\d-\d\d-10\)$/);
+    const summary = texts(h).find((t) => t.startsWith("Документ:"))!;
+    expect(summary).toContain("рахунок на оплату + акт виконаних робіт");
+    expect(summary).toContain("Замовник: Кінцевий споживач");
+    expect(summary).toContain("3 посл. × 2 075,00 = 6 225,00 грн");
+    expect(summary).toContain("Разом: 47 725,00 грн");
+  });
+
+  it("рахунок на послуги ділить нумерацію зі звичайними рахунками, а акт має свою", async () => {
+    const h = await setup();
+    await makeDoc(h, "invoice", "drizhenko");
+    await makeServices(h, "drizhenko");
+    expect(docs(h).map((d) => d.caption.split(" ")[1]!.split("-").pop())).toEqual(["10", "11", "10"]);
+  });
+
+  it("вписує введену назву замовника в підсумок", async () => {
+    const h = await setup();
+    await makeServices(h, "drizhenko", "ТОВ «СОНЯЧНИЙ ДІМ»");
+    expect(texts(h).find((t) => t.startsWith("Документ:"))).toContain("Замовник: ТОВ «СОНЯЧНИЙ ДІМ»");
+    expect(docs(h)).toHaveLength(2);
+  });
+
+  it("кнопка 1 на кроці кількості, а число можна ввести вручну", async () => {
+    const h = await setup();
+    await makeDoc(h, "waybill", "drizhenko");
+    const ask = h.calls.find((c) => String(c.payload?.text).startsWith("Кількість, шт"))!;
+    expect(ask.payload.reply_markup.inline_keyboard[0].map((b: any) => b.callback_data)).toEqual(["qty:1"]);
+    expect(texts(h).find((t) => t.startsWith("Документ:"))).toContain("4 шт ×");
   });
 
   it("не пускає сторонніх", async () => {

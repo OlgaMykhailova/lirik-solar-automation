@@ -1,5 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
-import { FOPS } from "../src/data/fop.js";
+import { CUSTOMER, FOPS } from "../src/data/fop.js";
+import { generateAct } from "../src/generators/act.js";
 import { generateInvoice } from "../src/generators/invoice.js";
 import { generateWaybill } from "../src/generators/waybill.js";
 import { priceItems } from "../src/utils/money.js";
@@ -17,8 +18,18 @@ const all = [
 ];
 for (const n of [2, 5, 8]) {
   const items = priceItems(all.slice(0, n), "41.7");
-  const data = { fop: FOPS.neskhodovskyi, number: "06-02-10", date: new Date(), items };
+  const data = { fop: FOPS.neskhodovskyi, number: "06-02-10", date: new Date(), customer: CUSTOMER, items };
   writeFileSync(`out/waybill-${n}.docx`, await generateWaybill(data));
   writeFileSync(`out/invoice-${n}.docx`, await generateInvoice(data));
 }
+const services = priceItems(
+  [
+    { name: "Монтажні та пусконалагоджувальні роботи, транспортні витрати, по встановленню обладнання на об'єкті", qty: 1, priceUsd: "2300" },
+    { name: "Технічне обслуговування електричного устаткування", qty: 3, priceUsd: "50" },
+  ],
+  "41.6",
+);
+const svc = { fop: FOPS.drizhenko, number: "30-11-10", date: new Date(), customer: "ФІЗИЧНА ОСОБА ПЕТРЕНКО ІВАН ІВАНОВИЧ, реєстраційний номер облікової картки платника податків 1234567890", items: services };
+writeFileSync("out/services-invoice.docx", await generateInvoice(svc, { services: true }));
+writeFileSync("out/services-act.docx", await generateAct(svc, { invoiceNumber: "30-11-10", invoiceDate: svc.date }));
 console.log("ok");
