@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { createBot } from "../src/bot/create.js";
+import JSZip from "jszip";
+import { createBot, normalizeUnit } from "../src/bot/create.js";
 import type { Session, SessionStore } from "../src/bot/session.js";
 import { MemoryCounterStore, type CounterStore } from "../src/data/counters.js";
 
@@ -220,6 +221,83 @@ describe("діалог бота", () => {
     const ask = h.calls.find((c) => String(c.payload?.text).startsWith("Кількість, шт"))!;
     expect(ask.payload.reply_markup.inline_keyboard[0].map((b: any) => b.callback_data)).toEqual(["qty:1"]);
     expect(texts(h).find((t) => t.startsWith("Документ:"))).toContain("4 шт ×");
+  });
+
+  async function docText(buffer: Buffer): Promise<string> {
+    const zip = await JSZip.loadAsync(buffer);
+    const xml = await zip.file("word/document.xml")!.async("string");
+    return (xml.match(/<w:t[^>]*>([^<]*)<\/w:t>/g) ?? []).map((t) => t.replace(/<[^>]+>/g, "")).join(" ");
+  }
+
+  async function makeBundle(h: Awaited<ReturnType<typeof setup>>, rows: { name: string; unit: string; qty?: string }[]) {
+    await h.text("/start");
+    await h.click("doc:bundle");
+    await h.click("fop:drizhenko");
+    await h.click("cust:end");
+    for (const [i, r] of rows.entries()) {
+      if (i > 0) await h.click("more:add");
+      await h.text(r.name);
+      const preset = ["шт", "комплект", "м. пог.", "послуга"].indexOf(r.unit);
+      if (preset >= 0) await h.click(`unit:${preset}`);
+      else await h.text(r.unit);
+      if (r.qty) await h.text(r.qty);
+      else await h.click("qty:1");
+      await h.text("100");
+    }
+    await h.click("more:next");
+    await h.text("40");
+    await h.click("gen");
+  }
+
+  it("універсальний комплект: рахунок на все, накладна без послуг, акт на послуги, талон на шт", async () => {
+    const files: Record<string, Buffer> = {};
+    const h = await setup(undefined, async (_c, file, filename) => { files[filename.split(" ")[0]!] = file; });
+    await makeBundle(h, [
+      { name: "Інвертор Deye", unit: "шт" },
+      { name: "Кріплення", unit: "комплект" },
+      { name: "Кабель сонячний", unit: "м. пог.", qty: "50" },
+      { name: "Монтаж обладнання", unit: "послуга" },
+      { name: "Налаштування", unit: "Послуга" },
+    ]);
+    expect(docs(h).map((d) => d.filename.split(" ")[0])).toEqual(["Рахунок", "Видаткова", "Акт", "Гарантійний"]);
+    const summary = texts(h).find((t) => t.startsWith("Документ:"))!;
+    expect(summary).toContain("Буде створено: рахунок (5 поз.), накладна (3 поз.), акт (2 поз.), гарантійний талон (1 поз.)");
+    expect(summary).toContain("50 м. пог. ×");
+
+    const invoice = await docText(files["Рахунок"]!);
+    for (const n of ["Інвертор Deye", "Кріплення", "Кабель сонячний", "Монтаж обладнання", "Налаштування"]) expect(invoice).toContain(n);
+    expect(invoice).toContain("Найменування товарів, робіт (послуг)");
+    const waybill = await docText(files["Видаткова"]!);
+    expect(waybill).toContain("Кабель сонячний");
+    expect(waybill).toContain("м. пог.");
+    expect(waybill).not.toContain("Монтаж обладнання");
+    const act = await docText(files["Акт"]!);
+    expect(act).toContain("Налаштування");
+    expect(act).not.toContain("Кріплення");
+    expect(act).toMatch(/згідно з Рахунком № \d\d-\d\d-10/);
+    const warranty = await docText(files["Гарантійний"]!);
+    expect(warranty).toContain("Інвертор Deye");
+    expect(warranty).not.toContain("Кабель сонячний");
+  });
+
+  it("універсальний комплект без послуг і без шт дає лише рахунок і накладну", async () => {
+    const h = await setup();
+    await makeBundle(h, [{ name: "Кріплення", unit: "комплект" }, { name: "Труба", unit: "пара" }]);
+    expect(docs(h).map((d) => d.filename.split(" ")[0])).toEqual(["Рахунок", "Видаткова"]);
+    expect(texts(h).find((t) => t.startsWith("Документ:"))).toContain("1 пара ×");
+  });
+
+  it("універсальний комплект лише з послуг дає рахунок і акт", async () => {
+    const h = await setup();
+    await makeBundle(h, [{ name: "Монтаж", unit: "послуга" }]);
+    expect(docs(h).map((d) => d.filename.split(" ")[0])).toEqual(["Рахунок", "Акт"]);
+  });
+
+  it("одиниця, введена текстом, зводиться до кнопкової", () => {
+    expect(normalizeUnit("ШТ.")).toBe("шт");
+    expect(normalizeUnit("м.пог")).toBe("м. пог.");
+    expect(normalizeUnit("Комплект")).toBe("комплект");
+    expect(normalizeUnit("пара")).toBe("пара");
   });
 
   it("не пускає сторонніх", async () => {

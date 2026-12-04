@@ -11,7 +11,7 @@ function block(data: DocData): (Paragraph | Table)[] {
   const { fop, items } = data;
   const total = totalKop(items);
   const totalText = formatKop(total);
-  const w = scaleWidths([4, 48, 9, 6, 16, 17]);
+  const w = scaleWidths([4, 44, 9, 10, 16, 17]);
   const head = ["№", "Товар", "Кіл-сть", "Од.", "Ціна без ПДВ", "Сума без ПДВ"];
   const rows = [
     new TableRow({ tableHeader: true, children: head.map((h, i) => cell(h, w[i]!, S, { bold: true, align: AlignmentType.CENTER })) }),
@@ -22,7 +22,7 @@ function block(data: DocData): (Paragraph | Table)[] {
             cell(String(idx + 1), w[0]!, S, { align: AlignmentType.CENTER }),
             cell(it.name, w[1]!, S),
             cell(String(it.qty), w[2]!, S, { align: AlignmentType.CENTER }),
-            cell("шт", w[3]!, S, { align: AlignmentType.CENTER }),
+            cell(it.unit, w[3]!, S, { align: AlignmentType.CENTER }),
             cell(formatKop(it.priceKop), w[4]!, S, { align: AlignmentType.RIGHT }),
             cell(formatKop(it.sumKop), w[5]!, S, { align: AlignmentType.RIGHT }),
           ],
@@ -45,7 +45,7 @@ function block(data: DocData): (Paragraph | Table)[] {
 }
 
 const LINE = 190; // висота рядка 9 пт у twips
-const NAME_CHARS_PER_LINE = 50;
+const NAME_CHARS_PER_LINE = 46;
 const FIXED_HEIGHT = 3300; // заголовок, реквізити, відступи, підсумки, підписи одного примірника
 const HALF_PAGE = 7000; // доступно під один примірник, коли два стоять на одному аркуші
 

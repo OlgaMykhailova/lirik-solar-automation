@@ -1,4 +1,4 @@
-export type DocType = "invoice" | "waybill" | "services";
+export type DocType = "invoice" | "waybill" | "services" | "bundle";
 export type CounterType = "invoice" | "waybill" | "warranty" | "act";
 export type FopId = "neskhodovskyi" | "drizhenko";
 
@@ -21,11 +21,13 @@ export interface Item {
   name: string;
   qty: number;
   priceUsd: string;
+  unit?: string;
 }
 
 export interface PricedItem {
   name: string;
   qty: number;
+  unit: string;
   priceKop: number;
   sumKop: number;
 }

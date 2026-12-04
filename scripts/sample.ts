@@ -24,12 +24,22 @@ for (const n of [2, 5, 8]) {
 }
 const services = priceItems(
   [
-    { name: "Монтажні та пусконалагоджувальні роботи, транспортні витрати, по встановленню обладнання на об'єкті", qty: 1, priceUsd: "2300" },
-    { name: "Технічне обслуговування електричного устаткування", qty: 3, priceUsd: "50" },
+    { name: "Монтажні та пусконалагоджувальні роботи, транспортні витрати, по встановленню обладнання на об'єкті", qty: 1, priceUsd: "2300", unit: "послуга" },
+    { name: "Технічне обслуговування електричного устаткування", qty: 3, priceUsd: "50", unit: "послуга" },
   ],
   "41.6",
 );
 const svc = { fop: FOPS.drizhenko, number: "30-11-10", date: new Date(), customer: "ФІЗИЧНА ОСОБА ПЕТРЕНКО ІВАН ІВАНОВИЧ, реєстраційний номер облікової картки платника податків 1234567890", items: services };
-writeFileSync("out/services-invoice.docx", await generateInvoice(svc, { services: true }));
+writeFileSync("out/services-invoice.docx", await generateInvoice(svc));
 writeFileSync("out/services-act.docx", await generateAct(svc, { invoiceNumber: "30-11-10", invoiceDate: svc.date }));
+const mixed = priceItems(
+  [
+    { name: "Гібридний сонячний інвертор Deye SUN-6K-SG05LP1-EU-AM2-P", qty: 1, priceUsd: "1150", unit: "шт" },
+    { name: "Комплект кріплень для 12 панелей", qty: 1, priceUsd: "360", unit: "комплект" },
+    { name: "Кабель сонячний 6 мм2", qty: 50, priceUsd: "1.2", unit: "м. пог." },
+    { name: "Монтажні та пусконалагоджувальні роботи", qty: 1, priceUsd: "600", unit: "послуга" },
+  ],
+  "41.6",
+);
+writeFileSync("out/bundle-invoice.docx", await generateInvoice({ ...svc, customer: CUSTOMER, items: mixed }));
 console.log("ok");

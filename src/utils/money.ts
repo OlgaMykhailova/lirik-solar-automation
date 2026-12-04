@@ -1,5 +1,9 @@
 import type { Item, PricedItem } from "../types.js";
 
+export const UNIT_PIECE = "шт";
+export const UNIT_SERVICE = "послуга";
+export const UNITS = [UNIT_PIECE, "комплект", "м. пог.", UNIT_SERVICE];
+
 function parseDecimal(input: string, maxDecimals: number): number | null {
   const s = input.trim().replace(/\s/g, "").replace(",", ".");
   if (!/^\d+(\.\d+)?$/.test(s)) return null;
@@ -27,7 +31,7 @@ export function priceItems(items: Item[], rate: string): PricedItem[] {
   return items.map((it) => {
     const priceKop = priceInKop(it.priceUsd, rate);
     if (priceKop === null) throw new Error(`Некоректна ціна або курс: ${it.priceUsd} / ${rate}`);
-    return { name: it.name, qty: it.qty, priceKop, sumKop: priceKop * it.qty };
+    return { name: it.name, qty: it.qty, unit: it.unit ?? UNIT_PIECE, priceKop, sumKop: priceKop * it.qty };
   });
 }
 
