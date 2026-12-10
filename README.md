@@ -48,3 +48,18 @@ Telegram-бот: генерує рахунок на оплату або вида
 [opencart/lirik-price-sync.php](opencart/lirik-price-sync.php) — окремий PHP-файл, який розробник сайту кладе в корінь liriksolar.com (інструкція: [opencart/INSTALL.md](opencart/INSTALL.md)). `GET` віддає товари, курси й статуси наявності; `POST` оновлює лише `price` / `quantity` / `stock_status_id` у таблиці `product` і чистить кеш `cache.product*`. Доступ: HTTPS + `Authorization: Bearer <токен>`.
 
 Тест на справжніх OpenCart 3.0.4.0 і 4.1.0.3 у Docker (PHP 5.6, 7.4, 8.2): `bash opencart/test/run.sh` (потрібні docker і PHP CLI з mysqli/gd на хості; прибирання — `bash opencart/test/run.sh clean`).
+
+## Оновлення цін: таблиця і пробний запуск
+`src/prices/run.ts` збирає 6 прайсів, зіставляє позиції з асортиментом «Ціни нові» (збережені відповідності в Redis → точний код моделі → OpenAI пакетами з оцінкою впевненості; сумнівні пари — на підтвердження менеджеру й до підтвердження не використовуються), враховує склад і формує звіт. Сайт OpenCart на цьому кроці не змінюється.
+
+```bash
+npm run price-setup                                   # план налаштування таблиці (нічого не змінює)
+npm run price-setup -- --apply --sheet <id копії>     # вписати Altek і Сучасна Енергія в порожні блоки, додати «Ціна сайту (авто)»
+npm run prices                                        # лише читання: звіт у консоль і out/prices-*.json
+npm run prices -- --write --sheet <id копії>          # записати колонки постачальників і «Ціна сайту (авто)» у копію
+npm run prices -- --only dolya,helius --no-ai         # частина постачальників, без OpenAI
+```
+
+Запис у робочу таблицю — лише з прапорцем `--live`. Збій одного прайсу не зупиняє запуск, і його колонки не очищаються; так само не очищаються колонки постачальника, якщо частину його позицій не вдалося перевірити AI. Звіт у бот — `--telegram` (`BOT_TOKEN`, отримувачі `PRICES_REPORT_CHAT_IDS` або `ALLOWED_USER_IDS`).
+
+Змінні: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_PRICES_REFRESH_TOKEN`, `OPENAI_API_KEY`, `OPENAI_MODEL` (типово `gpt-6-luna`), `OPENAI_MAX_COST_USD` (межа на запуск, типово 2), `KV_REST_API_URL` / `KV_REST_API_TOKEN` (або `UPSTASH_REDIS_REST_*`), `SOLARVERSE_URL`, `SUCASNA_PRICE_URL`, `PLAYWRIGHT_CHANNEL=chrome` локально.

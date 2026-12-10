@@ -8,7 +8,9 @@
     "test": "vitest run",
     "set-webhook": "tsx scripts/set-webhook.ts",
     "sample": "tsx scripts/sample.ts",
-    "build-template": "tsx scripts/build-template.ts"
+    "build-template": "tsx scripts/build-template.ts",
+    "prices": "tsx src/prices/run.ts",
+    "price-setup": "tsx scripts/price-setup.ts"
   },
   "engines": {
     "node": ">=20"
