@@ -19,6 +19,9 @@ describe("parseNumber", () => {
     ["0,19*", 0.19],
     [" 31 050 ", 31050],
     [645, 645],
+    ["$1,2 /пог.м", 1.2],
+    ["106 ₴ /пог.м", 106],
+    ["€940", 940],
   ])("%s → %s", (input, out) => expect(parseNumber(input)).toBe(out));
 
   it.each(["", "-", "Під запит", "0", 0, null, undefined])("%s → undefined", (input) => expect(parseNumber(input)).toBeUndefined());
@@ -35,7 +38,7 @@ describe("isInStock", () => {
 describe("wattsFromName", () => {
   it.each([
     ["LR8-66HGD-620M", 620],
-    ["Trina 615M", undefined],
+    ["Longi LR8-66НGD 615M bifacial", 615],
     ["Сонячна панель 625 W", 625],
     ["Longi 460Вт", 460],
     ["NEG19RC.20 640 Wp Ultra", 640],
@@ -58,8 +61,10 @@ describe("normalizeOffer / usableOffers", () => {
     expect(r.warning).toMatch(/потужність невідома/);
   });
 
-  it("UAH → USD за курсом; без курсу — без ціни", () => {
-    expect(normalizeOffer({ ...base, currency: "UAH", priceNoVat: 4200, priceVat: 5040 }, { uahPerUsd: 42 }).offer).toMatchObject({ priceNoVat: 100, priceVat: 120, currency: "USD" });
+  it("UAH / EUR → USD за курсом; без курсу — без ціни", () => {
+    const rates = { UAH: 42, EUR: 0.8 };
+    expect(normalizeOffer({ ...base, currency: "UAH", priceNoVat: 4200, priceVat: 5040 }, { rates }).offer).toMatchObject({ priceNoVat: 100, priceVat: 120, currency: "USD" });
+    expect(normalizeOffer({ ...base, currency: "EUR", priceNoVat: 80 }, { rates }).offer).toMatchObject({ priceNoVat: 100, currency: "USD" });
     expect(normalizeOffer({ ...base, currency: "UAH", priceNoVat: 4200 }).warning).toMatch(/курс невідомий/);
   });
 
@@ -68,6 +73,7 @@ describe("normalizeOffer / usableOffers", () => {
       { ...base, priceNoVat: 100 },
       { ...base, priceNoVat: 100, inStock: false },
       { ...base },
+      { ...base, priceNoVat: 1.2, unit: "пог.м" },
     ]);
     expect(offers).toHaveLength(1);
   });
