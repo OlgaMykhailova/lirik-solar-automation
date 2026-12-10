@@ -23,6 +23,21 @@ export interface DriveFile {
 }
 
 export type Grid = string[][];
+/** Значення клітинок як є (UNFORMATTED_VALUE): числа — числами, текст — текстом. */
+export type Cell = string | number | boolean;
+export type RawGrid = Cell[][];
+
+export interface SheetMeta {
+  title: string;
+  sheetId: number;
+  frozenColumnCount: number;
+  columnCount: number;
+}
+
+export interface ValueRange {
+  range: string;
+  values: (string | number)[][];
+}
 
 export function googleConfigFromEnv(env: NodeJS.ProcessEnv = process.env): GoogleConfig {
   const clientId = env.GOOGLE_CLIENT_ID;
@@ -71,6 +86,60 @@ export class GoogleClient {
     });
     if (!res.ok) throw new Error(`Google ${new URL(url).pathname}: ${await failText(res)}`);
     return res;
+  }
+
+  private async send(method: "POST" | "PUT", url: string, body: unknown): Promise<Response> {
+    const res = await fetch(url, {
+      method,
+      headers: { authorization: `Bearer ${await this.accessToken()}`, "content-type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(TIMEOUT_MS * 2),
+    });
+    if (!res.ok) throw new Error(`Google ${new URL(url).pathname}: ${await failText(res)}`);
+    return res;
+  }
+
+  /** Аркуші з властивостями сітки (закріплені колонки, кількість колонок). */
+  async sheetsMeta(spreadsheetId: string): Promise<SheetMeta[]> {
+    const res = await this.get(`${SHEETS}/${spreadsheetId}?fields=sheets.properties(title,sheetId,gridProperties)`);
+    const data = (await res.json()) as {
+      sheets?: { properties: { title: string; sheetId: number; gridProperties?: { frozenColumnCount?: number; columnCount?: number } } }[];
+    };
+    return (data.sheets ?? []).map(({ properties: p }) => ({
+      title: p.title,
+      sheetId: p.sheetId,
+      frozenColumnCount: p.gridProperties?.frozenColumnCount ?? 0,
+      columnCount: p.gridProperties?.columnCount ?? 0,
+    }));
+  }
+
+  /** Значення кількох діапазонів без форматування (числа — числами) або формули. */
+  async batchGetRaw(spreadsheetId: string, ranges: string[], render: "UNFORMATTED_VALUE" | "FORMULA" = "UNFORMATTED_VALUE"): Promise<RawGrid[]> {
+    if (ranges.length === 0) return [];
+    const q = new URLSearchParams({ valueRenderOption: render, majorDimension: "ROWS" });
+    for (const r of ranges) q.append("ranges", r);
+    const res = await this.get(`${SHEETS}/${spreadsheetId}/values:batchGet?${q}`);
+    const data = (await res.json()) as { valueRanges?: { values?: Cell[][] }[] };
+    return (data.valueRanges ?? []).map((v) => v.values ?? []);
+  }
+
+  /** Запис значень (RAW: число — числом, "" — очистити клітинку). Повертає кількість оновлених клітинок. */
+  async writeValues(spreadsheetId: string, data: ValueRange[]): Promise<number> {
+    let cells = 0;
+    for (let i = 0; i < data.length; i += 500) {
+      const res = await this.send("POST", `${SHEETS}/${spreadsheetId}/values:batchUpdate`, {
+        valueInputOption: "RAW",
+        data: data.slice(i, i + 500),
+      });
+      cells += ((await res.json()) as { totalUpdatedCells?: number }).totalUpdatedCells ?? 0;
+    }
+    return cells;
+  }
+
+  /** Структурні зміни таблиці (вставка колонок, закріплення тощо). */
+  async batchUpdate(spreadsheetId: string, requests: object[]): Promise<void> {
+    if (requests.length === 0) return;
+    await this.send("POST", `${SHEETS}/${spreadsheetId}:batchUpdate`, { requests });
   }
 
   /** Назви аркушів таблиці (у порядку вкладок). */
