@@ -1,6 +1,6 @@
 export type SupplierId = "sunfix" | "dolya" | "helius" | "solarverse" | "altek" | "sucasna";
 
-export type Currency = "USD" | "UAH";
+export type Currency = "USD" | "UAH" | "EUR";
 
 // Одна позиція з прайсу постачальника.
 export interface Offer {
@@ -22,6 +22,8 @@ export interface Offer {
   /** Потужність панелі у Вт (для перерахунку $/Вт → ціна за штуку). */
   watts?: number;
   currency: Currency;
+  /** Ціна не за штуку, а за одиницю виміру (напр. «пог.м»): у зіставлення з товарами сайту не йде. */
+  unit?: string;
 }
 
 export interface SourceResult {

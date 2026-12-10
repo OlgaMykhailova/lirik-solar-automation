@@ -1,68 +1,76 @@
 // Сучасна Енергія: прихована сторінка прайсу se.net.ua/price-list-hidden/?pass=… (адреса з паролем — у SUCASNA_PRICE_URL).
-// Серверний HTML: рядки div.table-row, клітинки — дочірні елементи; шапка — рядок з «Ціна без ПДВ».
-// Наявність — сума span.loc-qty по складах > 0. Панелі — ціна за 1 Вт («$/Вт»), потужність з назви.
+// Серверний HTML (Elementor): заголовок розділу h2.elementor-heading-title, далі таблиці div.table-wrapper[data-brand].
+// Рядок — div.table-row: div.cell-title (назва) + div.cell-value (Ціна без ПДВ | Ціна з ПДВ | Наявність | Техпаспорт).
+// Перший рядок таблиці — шапка (у cell-title логотип бренду). Ціни: «$720», «€940», «106 ₴ /пог.м»;
+// панелі — «$0,16» за 1 Вт без позначки, потужність — з назви. Наявність — сума span.loc-qty по складах > 0.
 import * as cheerio from "cheerio";
-import { clean, findCol, parseNumber } from "../normalize.js";
+import { clean, findCol, parseNumber, wattsFromName } from "../normalize.js";
 import type { Currency, Offer, SourceResult } from "../types.js";
 
-interface Layout {
-  name: number;
-  model: number;
-  noVat: number;
-  vat: number;
-  currency: Currency;
+function currencyOf(text: string): Currency | undefined {
+  if (/€|EUR/i.test(text)) return "EUR";
+  if (/₴|грн|UAH/i.test(text)) return "UAH";
+  if (/\$|USD/i.test(text)) return "USD";
+  return undefined;
 }
 
-function layout(cells: string[]): Layout | null {
-  const noVat = findCol(cells, /без\s*ПДВ/i);
-  const vat = findCol(cells, /(?<!бе)з\s*ПДВ/i);
-  if (noVat < 0 && vat < 0) return null;
-  let name = findCol(cells, /^(Назва|Найменування|Товар|Опис)/i);
-  const model = findCol(cells, /^(Модель|Артикул|Код)/i);
-  if (name < 0) name = model >= 0 ? model : 0;
-  const currency: Currency = cells.some((c) => /грн|₴|UAH/i.test(c)) ? "UAH" : "USD";
-  return { name, model, noVat, vat, currency };
+/** Одиниця виміру ціни після «/»: «/пог.м», «/м», «/Вт». */
+function unitOf(text: string): string | undefined {
+  const m = text.match(/\/\s*([^\d\s$€₴][^\s]*)\s*$/);
+  return m ? m[1]!.replace(/\.$/, "") : undefined;
 }
 
 export function parseSucasna(html: string): Offer[] {
   const $ = cheerio.load(html);
   const offers: Offer[] = [];
-  let lay: Layout | null = null;
   let section = "";
-  $("div.table-row").each((_, el) => {
-    const row = $(el);
-    const cells = row.children().toArray().map((c) => clean($(c).text()));
-    const head = layout(cells);
-    if (head && !cells.some((c, i) => (i === head.noVat || i === head.vat) && parseNumber(c))) {
-      lay = head;
+  $("h2.elementor-heading-title, div.table-wrapper").each((_, el) => {
+    const node = $(el);
+    if (node.is("h2")) {
+      const title = clean(node.text());
+      if (title && !/завантажити|техпаспорт/i.test(title)) section = title;
       return;
     }
-    if (!lay) return;
-    const name = cells[lay.name] ?? "";
-    const noVatText = cells[lay.noVat] ?? "";
-    const vatText = cells[lay.vat] ?? "";
-    const noVat = parseNumber(noVatText);
-    const vat = parseNumber(vatText);
-    if (!noVat && !vat && cells.filter(Boolean).length <= 1) {
-      if (name || cells[0]) section = name || cells[0]!; // заголовок групи
-      return;
-    }
-    if (!name) return;
-    const qty = row
-      .find("span.loc-qty")
-      .toArray()
-      .reduce((sum, q) => sum + (parseNumber($(q).text()) ?? 0), 0);
-    const perWatt = /\/\s*(Вт|W)\b/i.test(`${noVatText} ${vatText}`) || ((noVat ?? vat ?? 99) < 2 && /панел|модул|фем/i.test(`${section} ${name}`));
-    offers.push({
-      supplier: "sucasna",
-      rawName: name,
-      model: lay.model >= 0 && lay.model !== lay.name ? cells[lay.model] || undefined : undefined,
-      section: section || undefined,
-      priceNoVat: noVat,
-      priceVat: vat,
-      inStock: qty > 0,
-      perWatt: perWatt || undefined,
-      currency: /грн|₴/i.test(`${noVatText} ${vatText}`) ? "UAH" : lay.currency,
+    const brand = clean(node.attr("data-brand")) || undefined;
+    let cols: { noVat: number; vat: number } | null = null;
+    node.find("div.table-row").each((_, r) => {
+      const row = $(r);
+      const cells = row.children().toArray().map((c) => clean($(c).text()));
+      const noVatCol = findCol(cells, /без\s*ПДВ/i);
+      if (noVatCol >= 0) {
+        cols = { noVat: noVatCol, vat: findCol(cells, /(?<!бе)з\s*ПДВ/i) };
+        return;
+      }
+      if (!cols) return;
+      const name = cells[0] ?? "";
+      if (!name) return;
+      const noVatText = cells[cols.noVat] ?? "";
+      const vatText = cols.vat >= 0 ? cells[cols.vat] ?? "" : "";
+      const noVat = parseNumber(noVatText);
+      const vat = parseNumber(vatText);
+      const qty = row
+        .find("span.loc-qty")
+        .toArray()
+        .reduce((sum, q) => sum + (parseNumber($(q).text()) ?? 0), 0);
+      let unit = unitOf(noVatText) ?? unitOf(vatText);
+      const watts = wattsFromName(name);
+      // панелі: ціна за 1 Вт без позначки одиниці («$0,16»). Якщо потужності в назві немає —
+      // normalize відкине позицію з попередженням, а не візьме 0,16 як ціну за штуку.
+      const perWatt = unit === "Вт" || unit === "W" || (!unit && (noVat ?? vat ?? 99) < 1);
+      if (perWatt) unit = undefined;
+      offers.push({
+        supplier: "sucasna",
+        rawName: name,
+        brand,
+        section: section || undefined,
+        priceNoVat: noVat,
+        priceVat: vat,
+        inStock: qty > 0,
+        perWatt: perWatt || undefined,
+        watts: perWatt ? watts : undefined,
+        currency: currencyOf(`${noVatText} ${vatText}`) ?? "USD",
+        unit,
+      });
     });
   });
   return offers;

@@ -1,4 +1,4 @@
-import type { Offer } from "./types.js";
+import type { Currency, Offer } from "./types.js";
 
 /**
  * Число з тексту прайсу: «1 500», «102,00», «1,796.00», «0,17 $/Вт», «43 000,00 грн».
@@ -7,10 +7,10 @@ import type { Offer } from "./types.js";
 export function parseNumber(value: unknown): number | undefined {
   if (typeof value === "number") return Number.isFinite(value) && value > 0 ? value : undefined;
   if (value == null) return undefined;
-  let s = String(value)
-    .replace(/[   \s]/g, "")
-    .replace(/[^\d.,-]/g, "");
-  if (!/\d/.test(s)) return undefined;
+  // перше число в тексті (пробіли між тисячами дозволені): «$1,2 /пог.м» → «1,2», а не «1,2.»
+  const token = String(value).match(/\d[\d\u00a0\u202f\u2009 .,]*/);
+  if (!token) return undefined;
+  let s = token[0].replace(/[\u00a0\u202f\u2009 ]/g, "").replace(/[.,]+$/, "");
   const lastComma = s.lastIndexOf(",");
   const lastDot = s.lastIndexOf(".");
   if (lastComma >= 0 && lastDot >= 0) {
@@ -48,8 +48,8 @@ export function wattsFromName(name: string): number | undefined {
     const n = parseNumber(explicit[1]);
     if (n && n >= 10 && n <= 1000) return n;
   }
-  // коди моделей панелей: «-620M», «-450MB», «/460LR»
-  const code = s.match(/[-/](\d{3})(?:M|MB|N|NB|LR|H)\b/i);
+  // коди моделей панелей: «-620M», «-450MB», «/460LR», « 615M»
+  const code = s.match(/[-/\s](\d{3})(?:M|MB|N|NB|LR|H)\b/i);
   if (code) {
     const n = Number(code[1]);
     if (n >= 100 && n <= 1000) return n;
@@ -62,13 +62,13 @@ function round2(n: number): number {
 }
 
 export interface NormalizeOptions {
-  /** Курс гривні до долара (₴ за $1), з OpenCart. Потрібен для позицій у UAH. */
-  uahPerUsd?: number;
+  /** Курси з OpenCart: скільки одиниць валюти за $1 (UAH ≈ 41, EUR ≈ 0.86). Потрібні для позицій не в USD. */
+  rates?: Partial<Record<Currency, number>>;
 }
 
 /**
  * Приводить позицію до ціни за штуку в USD:
- * $/Вт × потужність (з назви, якщо не вказана) і UAH → USD за курсом.
+ * $/Вт × потужність (з назви, якщо не вказана) і UAH / EUR → USD за курсом.
  * Позицію, яку не вдалося перерахувати, повертає з warning і без цін.
  */
 export function normalizeOffer(offer: Offer, opts: NormalizeOptions = {}): { offer: Offer; warning?: string } {
@@ -84,12 +84,13 @@ export function normalizeOffer(offer: Offer, opts: NormalizeOptions = {}): { off
     if (o.priceVat) o.priceVat = round2(o.priceVat * watts);
     o.perWatt = false;
   }
-  if (o.currency === "UAH") {
-    if (!opts.uahPerUsd) {
-      return { offer: { ...o, priceNoVat: undefined, priceVat: undefined }, warning: `${o.supplier}: ціна в гривнях, курс невідомий — «${o.rawName}»` };
+  if (o.currency !== "USD") {
+    const rate = opts.rates?.[o.currency];
+    if (!rate) {
+      return { offer: { ...o, priceNoVat: undefined, priceVat: undefined }, warning: `${o.supplier}: ціна в ${o.currency}, курс невідомий — «${o.rawName}»` };
     }
-    if (o.priceNoVat) o.priceNoVat = round2(o.priceNoVat / opts.uahPerUsd);
-    if (o.priceVat) o.priceVat = round2(o.priceVat / opts.uahPerUsd);
+    if (o.priceNoVat) o.priceNoVat = round2(o.priceNoVat / rate);
+    if (o.priceVat) o.priceVat = round2(o.priceVat / rate);
     o.currency = "USD";
   }
   return { offer: o, warning };
@@ -101,6 +102,10 @@ export function usableOffers(offers: Offer[], opts: NormalizeOptions = {}): { of
   const warnings: string[] = [];
   for (const raw of offers) {
     if (!raw.inStock) continue;
+    if (raw.unit) {
+      warnings.push(`${raw.supplier}: ціна за ${raw.unit}, не за штуку — пропущено «${raw.rawName}»`);
+      continue;
+    }
     const { offer, warning } = normalizeOffer(raw, opts);
     if (warning) warnings.push(warning);
     if (offer.priceNoVat || offer.priceVat) out.push(offer);

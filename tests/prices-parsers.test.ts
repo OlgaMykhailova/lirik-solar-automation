@@ -128,21 +128,39 @@ describe("Solar Verse", () => {
 
 describe("Сучасна Енергія", () => {
   const offers = parseSucasna(fx("sucasna.html"));
+  const named = (part: string) => byName(offers, part)!;
 
-  it("шапка за текстом, групи — розділи, наявність = сума span.loc-qty", () => {
-    expect(offers.map((o) => [o.model, o.inStock])).toEqual([
-      ["LR8-66HGD-620M", true],
-      ["TWMNH-66HD635W", false],
-      ["SUN-12K-SG04LP3-EU", true],
-      ["SUN-5K-SG03LP1-EU", false],
+  it("розділ — з заголовка над таблицею, бренд — з data-brand, шапка пропускається", () => {
+    expect(offers.map((o) => [o.rawName, o.section, o.brand])).toEqual([
+      ["Longi LR8-66HGD-620M bifacial", "ФОТОМОДУЛІ", "longi"],
+      ["Tongwei TWMNH-66HD 635 W Bifacial", "ФОТОМОДУЛІ", "longi"],
+      ["KBE SOLAR DB+ 6 мм Чорний", "КАБЕЛЬ ДЛЯ СОНЯЧНИХ СИСТЕМ", "kbe"],
+      ["Deye SUN-12K-SG04LP3-EU", "ІНВЕРТОРИ", "deye"],
+      ["Deye SUN-5K-SG03LP1-EU", "ІНВЕРТОРИ", "deye"],
+      ["Huawei SUN2000-12KTL-M5", "ІНВЕРТОРИ", "huawei"],
     ]);
-    expect(byModel(offers, "SUN-12K-SG04LP3-EU")).toMatchObject({ priceNoVat: 1450, priceVat: 1740, section: "Гібридні інвертори", currency: "USD" });
   });
 
-  it("панелі: $/Вт × потужність з назви", () => {
-    expect(byModel(offers, "LR8-66HGD-620M")).toMatchObject({ perWatt: true, priceNoVat: 0.15, section: "Сонячні панелі" });
-    const usable = usableOffers(offers).offers;
-    expect(byModel(usable, "LR8-66HGD-620M")).toMatchObject({ priceNoVat: 93, priceVat: 111.6, watts: 620 });
+  it("наявність = сума span.loc-qty; «під замовлення» = немає", () => {
+    expect(offers.map((o) => o.inStock)).toEqual([true, false, true, true, false, true]);
+    expect(named("SUN-12K")).toMatchObject({ priceNoVat: 1450, priceVat: 1740, currency: "USD" });
+  });
+
+  it("панелі: «$0,15» без позначки — за Вт, × потужність з назви", () => {
+    expect(named("LR8-66HGD-620M")).toMatchObject({ perWatt: true, priceNoVat: 0.15, watts: 620 });
+    expect(byName(usableOffers(offers).offers, "LR8-66HGD-620M")).toMatchObject({ priceNoVat: 93, priceVat: 111.6, perWatt: false });
+  });
+
+  it("євро — EUR; ціна «/пог.м» — не за штуку, у придатні не йде", () => {
+    expect(named("Huawei")).toMatchObject({ currency: "EUR", priceNoVat: 900, priceVat: 1080 });
+    expect(named("KBE")).toMatchObject({ unit: "пог.м", priceNoVat: 1.1, perWatt: undefined });
+    const { offers: usable, warnings } = usableOffers(offers, { rates: { EUR: 0.9 } });
+    expect(usable.map((o) => [o.rawName, o.priceNoVat])).toEqual([
+      ["Longi LR8-66HGD-620M bifacial", 93],
+      ["Deye SUN-12K-SG04LP3-EU", 1450],
+      ["Huawei SUN2000-12KTL-M5", 1000],
+    ]);
+    expect(warnings).toEqual(["sucasna: ціна за пог.м, не за штуку — пропущено «KBE SOLAR DB+ 6 мм Чорний»"]);
   });
 });
 
