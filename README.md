@@ -43,3 +43,8 @@ Telegram-бот: генерує рахунок на оплату або вида
 5. **Clients → Create client → Web application**, у *Authorized redirect URIs* додайте `https://developers.google.com/oauthplayground`. Збережіть Client ID і Client secret.
 6. [OAuth Playground](https://developers.google.com/oauthplayground): шестірня → **Use your own OAuth credentials** → Client ID/secret → Step 1 введіть `https://www.googleapis.com/auth/drive.file` → Authorize APIs (акаунт, на Диску якого мають лежати файли) → Step 2 **Exchange authorization code for tokens** → скопіюйте **Refresh token**.
 7. У Vercel додайте `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN` і (за бажанням) `CONTACT_EMAIL` (показується на сторінці `/privacy`), потім Redeploy.
+
+## Оновлення цін: ендпоінт OpenCart
+[opencart/lirik-price-sync.php](opencart/lirik-price-sync.php) — окремий PHP-файл, який розробник сайту кладе в корінь liriksolar.com (інструкція: [opencart/INSTALL.md](opencart/INSTALL.md)). `GET` віддає товари, курси й статуси наявності; `POST` оновлює лише `price` / `quantity` / `stock_status_id` у таблиці `product` і чистить кеш `cache.product*`. Доступ: HTTPS + `Authorization: Bearer <токен>`.
+
+Тест на справжніх OpenCart 3.0.4.0 і 4.1.0.3 у Docker (PHP 5.6, 7.4, 8.2): `bash opencart/test/run.sh` (потрібні docker і PHP CLI з mysqli/gd на хості; прибирання — `bash opencart/test/run.sh clean`).
