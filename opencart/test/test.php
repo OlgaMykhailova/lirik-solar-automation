@@ -66,6 +66,10 @@ list($s) = call('GET', null, array('auth' => $token));
 check($s === 401, 'токен без «Bearer» → 401', $s);
 list($s) = call('GET', null, array('auth' => null, 'headers' => array('X-Lirik-Token: ' . $token)));
 check($s === 200, 'запасний заголовок X-Lirik-Token → 200', $s);
+list($s) = call('GET', null, array('auth' => 'Basic ' . base64_encode('user:pass'), 'headers' => array('X-Lirik-Token: ' . $token)));
+check($s === 200, 'Basic auth у Authorization + X-Lirik-Token → 200', $s);
+list($s) = call('GET', null, array('auth' => 'Bearer ' . str_repeat('a', 64), 'headers' => array('X-Lirik-Token: ' . $token)));
+check($s === 401, 'чужий Bearer не підміняється X-Lirik-Token → 401', $s);
 list($s, $j) = call('GET', null, array('url' => $base . '/lirik-price-sync-unconfigured.php'));
 check($s === 503 && strpos($j['error'], 'not configured') === 0, 'токен не вписано → 503', $j);
 list($s) = call('PUT', '[]');
@@ -121,6 +125,11 @@ foreach ($bad as $name => $body) {
     check($s === 422 && $r['ok'] === false && !empty($r['errors']), "422: $name", array($s, $r));
 }
 check(product($A) == $before[$A], 'після помилок товар не змінено');
+list($s, $r) = call('POST', array(array('product_id' => $B, 'price' => round($before[$B]['price'] * 1.2, 2)), array('product_id' => $A, 'price' => round($before[$A]['price'] * 10, 2))));
+check($s === 422 && strpos($r['errors'][0], 'more than 3x') !== false, '422: ціна ×10 (запобіжник)', array($s, $r));
+list($s, $r) = call('POST', array(array('product_id' => $A, 'price' => round($before[$A]['price'] / 10, 2))));
+check($s === 422, '422: ціна ÷10 (запобіжник)', array($s, $r));
+check(product($A) == $before[$A] && product($B) == $before[$B], 'після запобіжника нічого не змінено');
 list($s) = call('POST', '{not json');
 check($s === 400, 'не JSON → 400', $s);
 list($s) = call('POST', '[]');
@@ -151,7 +160,7 @@ sleep(1);
 $body = array('items' => array(
     array('product_id' => $A, 'price' => $newPrice),
     array('product_id' => $B, 'out_of_stock' => true),
-    array('product_id' => $C, 'quantity' => 7, 'stock_status_id' => 7, 'price' => 123.45),
+    array('product_id' => $C, 'quantity' => 7, 'stock_status_id' => 7, 'price' => $priceC = round($before[$C]['price'] * 0.8, 2)),
     array('product_id' => $D, 'price' => (float)$before[$D]['price']),
     array('product_id' => 987654, 'price' => 10),
 ));
@@ -168,7 +177,7 @@ check(abs($a['price'] - $newPrice) < 0.00005, "ціна A = $newPrice", $a);
 check($a['quantity'] == $before[$A]['quantity'] && $a['stock_status_id'] == $before[$A]['stock_status_id'], 'у A змінилась лише ціна');
 check($a['date_modified'] !== $before[$A]['date_modified'], 'date_modified оновлено');
 check($b['quantity'] == 0 && $b['stock_status_id'] == 5 && $b['price'] == $before[$B]['price'], 'B: немає в наявності, ціна та сама', $b);
-check($c['quantity'] == 7 && $c['stock_status_id'] == 7 && abs($c['price'] - 123.45) < 0.00005, 'C: кількість, статус і ціна', $c);
+check($c['quantity'] == 7 && $c['stock_status_id'] == 7 && abs($c['price'] - $priceC) < 0.00005, 'C: кількість, статус і ціна', $c);
 check($d == $before[$D], 'D не чіпали (навіть date_modified)');
 check($r['cache']['deleted'] >= 2, 'кеш товарів видалено', $r['cache']);
 check(!file_exists($cacheDir . 'cache.product.bestseller.1.5.9999999999') && file_exists($cacheDir . 'cache.currency.9999999999'), 'видалено лише cache.product*');
@@ -178,7 +187,7 @@ list($s, $j2) = call('GET');
 foreach ($j2['products'] as $p) if ($p['product_id'] === $A) check(abs($p['price'] - $newPrice) < 0.00005, 'GET бачить нову ціну');
 
 $log = @file_get_contents("$siteDir/system/storage/logs/lirik-price-sync.log");
-check($log && strpos($log, 'POST items=5 updated=3') !== false && strpos($log, 'AUTH FAIL') !== false, 'журнал lirik-price-sync.log');
+check($log && strpos($log, 'POST items=5 updated=3') !== false && strpos($log, 'AUTH FAIL') !== false && strpos($log, 'CHANGES [{"product_id":' . $A . ',"price":{"old":') !== false && strpos($log, 'PRICE GUARD') !== false, 'журнал lirik-price-sync.log');
 
 // Повернути як було, щоб наступний прогін стартував з того ж стану.
 $restore = array();
