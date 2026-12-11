@@ -21,7 +21,8 @@
  *   quantity         — нова кількість (ціле, 0…1 000 000);
  *   stock_status_id  — статус, що показується при quantity <= 0 (має існувати в stock_status).
  *
- * Захист: лише HTTPS, заголовок «Authorization: Bearer <токен>», порівняння через hash_equals.
+ * Захист: лише HTTPS, заголовок «Authorization: Bearer <токен>» (або X-Lirik-Token), порівняння через hash_equals;
+ * ціну не можна змінити більш ніж у LPS_MAX_PRICE_RATIO раза за один запит; кожна зміна пишеться в журнал.
  * Сумісність: PHP 5.6 … 8.4, MySQL / MariaDB.
  */
 
@@ -36,9 +37,17 @@ define('LPS_CONFIG', __DIR__ . '/config.php');
 // ID статусу «Немає в наявності». 0 — визначити автоматично за назвою статусу.
 define('LPS_OUT_OF_STOCK_STATUS_ID', 0);
 
+// Запобіжник: нова ціна має бути не менша за стару / N і не більша за стару × N.
+// Захищає від помилки в прайсі й від підміни цін, якщо токен колись потрапить у чужі руки.
+// Товари з поточною ціною 0 не обмежуються. 0 — вимкнути запобіжник.
+define('LPS_MAX_PRICE_RATIO', 3);
+
 // =================================================================================================
 
-define('LPS_VERSION', '1.0.0');
+// Попередження PHP не показуються у відповіді (у них можуть бути шляхи до файлів сервера).
+@ini_set('display_errors', '0');
+
+define('LPS_VERSION', '1.1.0');
 define('LPS_MAX_ITEMS', 2000);
 define('LPS_MAX_BODY', 2 * 1024 * 1024);
 define('LPS_MAX_PRICE', 100000000);
@@ -76,18 +85,21 @@ function lps_is_https() {
 }
 
 // Деякі хостинги (PHP-FPM/CGI) не передають заголовок Authorization — тоді беремо його з інших місць.
+// Запасний заголовок X-Lirik-Token потрібен, коли хостинг вирізає Authorization або коли Authorization
+// зайнятий паролем Basic auth із .htaccess (додатковий захист, див. INSTALL.md).
 function lps_auth_header() {
+    $auth = '';
     foreach (array('HTTP_AUTHORIZATION', 'REDIRECT_HTTP_AUTHORIZATION') as $key) {
-        if (!empty($_SERVER[$key])) return $_SERVER[$key];
+        if (!empty($_SERVER[$key])) { $auth = $_SERVER[$key]; break; }
     }
-    if (function_exists('apache_request_headers')) {
+    if ($auth === '' && function_exists('apache_request_headers')) {
         foreach (apache_request_headers() as $name => $value) {
-            if (strtolower($name) === 'authorization') return $value;
+            if (strtolower($name) === 'authorization') { $auth = $value; break; }
         }
     }
-    // Запасний заголовок для хостингів, що вирізають Authorization зовсім.
+    if (stripos(trim($auth), 'Bearer ') === 0) return $auth;
     if (!empty($_SERVER['HTTP_X_LIRIK_TOKEN'])) return 'Bearer ' . $_SERVER['HTTP_X_LIRIK_TOKEN'];
-    return '';
+    return $auth;
 }
 
 function lps_check_token() {
@@ -427,6 +439,30 @@ function lps_post(PDO $db) {
             foreach ($st->fetchAll() as $r) $before[(int)$r['product_id']] = $r;
         }
 
+        // Запобіжник від надто різкої зміни ціни: перевіряємо всі позиції до першого запису.
+        $ratio = (float)LPS_MAX_PRICE_RATIO;
+        $tooFar = array();
+        if ($ratio > 0) {
+            foreach ($items as $it) {
+                $id = $it['product_id'];
+                if (!isset($it['price']) || !isset($before[$id])) continue;
+                $old = (float)$before[$id]['price'];
+                if ($old > 0 && ($it['price'] > $old * $ratio || $it['price'] < $old / $ratio)) {
+                    $tooFar[] = 'product_id ' . $id . ': price ' . $old . ' -> ' . $it['price'] . ' changes more than ' . LPS_MAX_PRICE_RATIO . 'x';
+                }
+            }
+        }
+        if ($tooFar) {
+            if ($transactional) $db->rollBack();
+            else { $db->exec('UNLOCK TABLES'); $locked = false; }
+            lps_log('PRICE GUARD ' . count($tooFar) . ' items, nothing changed');
+            lps_fail(422, 'validation failed, nothing changed', array(
+                'errors' => array_slice($tooFar, 0, 100),
+                'error_count' => count($tooFar),
+                'hint' => 'change these prices in OpenCart admin or raise LPS_MAX_PRICE_RATIO',
+            ));
+        }
+
         $statements = array();
         foreach ($items as $it) {
             $id = $it['product_id'];
@@ -474,6 +510,8 @@ function lps_post(PDO $db) {
     $cache = array('dir_found' => null, 'deleted' => 0);
     if (!$dryRun && $updated) $cache = lps_clear_product_cache();
 
+    // Повний перелік змін (старе → нове) — щоб за журналом можна було все повернути.
+    if (!$dryRun && $updated) lps_log('CHANGES ' . json_encode($updated, JSON_UNESCAPED_SLASHES | JSON_PRESERVE_ZERO_FRACTION));
     lps_log(($dryRun ? 'DRY-RUN ' : 'POST ') . 'items=' . count($items) . ' updated=' . count($updated)
         . ' unchanged=' . count($unchanged) . ' not_found=' . count($notFound) . ' cache_deleted=' . $cache['deleted']);
 
