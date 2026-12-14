@@ -1,17 +1,23 @@
 // Доступ до Google Sheets / Drive для оновлення цін.
-// Окремий refresh token (GOOGLE_PRICES_REFRESH_TOKEN, scopes spreadsheets + drive.readonly),
-// щоб не зачіпати доставку документів (src/drive/oauth.ts, GOOGLE_REFRESH_TOKEN, scope drive.file).
+// Вхід через службовий акаунт Google (GOOGLE_SERVICE_ACCOUNT_JSON): він бачить лише ті таблиці
+// й папки, якими з його адресою поділилися вручну, а не весь Диск власника.
+// Доставку документів ботом це не зачіпає (src/drive/oauth.ts, GOOGLE_REFRESH_TOKEN, scope drive.file).
+
+import { createSign } from "node:crypto";
+import { readFileSync } from "node:fs";
 
 const API = "https://www.googleapis.com";
 const SHEETS = "https://sheets.googleapis.com/v4/spreadsheets";
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
+const SCOPES = ["https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/drive.readonly"];
 const TIMEOUT_MS = 30_000;
 const DOWNLOAD_TIMEOUT_MS = 180_000;
 
 export interface GoogleConfig {
-  clientId: string;
-  clientSecret: string;
-  refreshToken: string;
+  /** Адреса службового акаунта (…@….iam.gserviceaccount.com). */
+  clientEmail: string;
+  /** Приватний ключ із JSON-файлу ключа (PEM). */
+  privateKey: string;
 }
 
 export interface DriveFile {
@@ -24,18 +30,57 @@ export interface DriveFile {
 
 export type Grid = string[][];
 
+const ENV = "GOOGLE_SERVICE_ACCOUNT_JSON";
+
+/**
+ * GOOGLE_SERVICE_ACCOUNT_JSON — або вміст JSON-ключа службового акаунта (зручно для Vercel),
+ * або шлях до цього файлу на комп'ютері (зручно для .env локально).
+ */
 export function googleConfigFromEnv(env: NodeJS.ProcessEnv = process.env): GoogleConfig {
-  const clientId = env.GOOGLE_CLIENT_ID;
-  const clientSecret = env.GOOGLE_CLIENT_SECRET;
-  const refreshToken = env.GOOGLE_PRICES_REFRESH_TOKEN;
-  if (!clientId || !clientSecret || !refreshToken) {
-    throw new Error("Не задано GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET / GOOGLE_PRICES_REFRESH_TOKEN");
+  const raw = env[ENV]?.trim();
+  if (!raw) {
+    if (env.GOOGLE_PRICES_REFRESH_TOKEN) {
+      throw new Error(`Оновлення цін тепер входить у Google через службовий акаунт: задайте ${ENV} (див. README), GOOGLE_PRICES_REFRESH_TOKEN більше не використовується`);
+    }
+    throw new Error(`Не задано ${ENV} (ключ службового акаунта Google, див. README)`);
   }
-  return { clientId, clientSecret, refreshToken };
+  let text = raw;
+  if (!raw.startsWith("{")) {
+    try {
+      text = readFileSync(raw, "utf8");
+    } catch {
+      throw new Error(`${ENV}: не вдалося прочитати файл ключа ${raw}`);
+    }
+  }
+  let key: { type?: string; client_email?: string; private_key?: string };
+  try {
+    key = JSON.parse(text);
+  } catch {
+    throw new Error(`${ENV}: ключ не схожий на JSON-файл службового акаунта`);
+  }
+  if (key.type !== "service_account" || !key.client_email || !key.private_key) {
+    throw new Error(`${ENV}: це не ключ службового акаунта (потрібні type=service_account, client_email, private_key)`);
+  }
+  return { clientEmail: key.client_email, privateKey: key.private_key };
 }
 
 async function failText(res: Response): Promise<string> {
   return `відповідь ${res.status}: ${(await res.text()).slice(0, 300)}`;
+}
+
+function b64url(data: string | Buffer): string {
+  return Buffer.from(data).toString("base64url");
+}
+
+/** Підписаний JWT для обміну на access token (OAuth 2.0 для службових акаунтів). */
+export function signedAssertion(cfg: GoogleConfig, nowSec = Math.floor(Date.now() / 1000)): string {
+  const header = b64url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
+  const claims = b64url(
+    JSON.stringify({ iss: cfg.clientEmail, scope: SCOPES.join(" "), aud: TOKEN_URL, iat: nowSec, exp: nowSec + 3600 }),
+  );
+  const signer = createSign("RSA-SHA256");
+  signer.update(`${header}.${claims}`);
+  return `${header}.${claims}.${b64url(signer.sign(cfg.privateKey))}`;
 }
 
 export class GoogleClient {
@@ -43,22 +88,25 @@ export class GoogleClient {
 
   constructor(private cfg: GoogleConfig) {}
 
+  /** Адреса, з якою треба ділитися таблицями й папками. */
+  get email(): string {
+    return this.cfg.clientEmail;
+  }
+
   async accessToken(): Promise<string> {
     if (this.token && this.token.expiresAt > Date.now() + 60_000) return this.token.value;
     const res = await fetch(TOKEN_URL, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({
-        client_id: this.cfg.clientId,
-        client_secret: this.cfg.clientSecret,
-        refresh_token: this.cfg.refreshToken,
-        grant_type: "refresh_token",
+        grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+        assertion: signedAssertion(this.cfg),
       }),
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
     const data = (await res.json()) as { access_token?: string; expires_in?: number; error?: string; error_description?: string };
     if (!res.ok || !data.access_token) {
-      throw new Error(`вхід у Google (токен цін): ${data.error ?? res.status} ${data.error_description ?? ""}`.trim());
+      throw new Error(`вхід у Google (службовий акаунт ${this.cfg.clientEmail}): ${data.error ?? res.status} ${data.error_description ?? ""}`.trim());
     }
     this.token = { value: data.access_token, expiresAt: Date.now() + (data.expires_in ?? 3600) * 1000 };
     return this.token.value;
@@ -69,7 +117,13 @@ export class GoogleClient {
       headers: { authorization: `Bearer ${await this.accessToken()}` },
       signal: AbortSignal.timeout(timeout),
     });
-    if (!res.ok) throw new Error(`Google ${new URL(url).pathname}: ${await failText(res)}`);
+    if (!res.ok) {
+      const hint =
+        res.status === 403 || res.status === 404
+          ? ` — можливо, цей файл чи папку не відкрито службовому акаунту: поділіться ним з ${this.cfg.clientEmail}`
+          : "";
+      throw new Error(`Google ${new URL(url).pathname}: ${await failText(res)}${hint}`);
+    }
     return res;
   }
 

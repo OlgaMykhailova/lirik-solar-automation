@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AiClient, type ResponsesApi } from "../src/prices/ai.js";
-import { GoogleClient, quoteSheet } from "../src/prices/google.js";
+import { createVerify, generateKeyPairSync } from "node:crypto";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { GoogleClient, googleConfigFromEnv, quoteSheet, signedAssertion } from "../src/prices/google.js";
 import { isInStock, normalizeOffer, parseNumber, usableOffers, wattsFromName } from "../src/prices/normalize.js";
 import type { Offer } from "../src/prices/types.js";
 
@@ -80,6 +84,10 @@ describe("normalizeOffer / usableOffers", () => {
 });
 
 describe("GoogleClient", () => {
+  const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const PEM = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+  const SA = { clientEmail: "prices@lirik.iam.gserviceaccount.com", privateKey: PEM };
+  const KEY_JSON = JSON.stringify({ type: "service_account", client_email: SA.clientEmail, private_key: PEM });
   type Call = { url: string; init: RequestInit };
   function stub(handler: (url: string) => unknown) {
     const calls: Call[] = [];
@@ -91,19 +99,57 @@ describe("GoogleClient", () => {
     return calls;
   }
 
-  it("бере окремий токен цін, кешує його й читає всі аркуші одним batchGet", async () => {
+  it("бере ключ службового акаунта з JSON у змінній або з файлу", () => {
+    expect(googleConfigFromEnv({ GOOGLE_SERVICE_ACCOUNT_JSON: KEY_JSON })).toEqual(SA);
+    const file = join(mkdtempSync(join(tmpdir(), "sa-")), "key.json");
+    writeFileSync(file, KEY_JSON);
+    expect(googleConfigFromEnv({ GOOGLE_SERVICE_ACCOUNT_JSON: file })).toEqual(SA);
+  });
+
+  it("пояснює, що старий токен цін більше не працює, і відкидає чужий JSON", () => {
+    expect(() => googleConfigFromEnv({ GOOGLE_PRICES_REFRESH_TOKEN: "rt" })).toThrow(/службовий акаунт/);
+    expect(() => googleConfigFromEnv({})).toThrow(/GOOGLE_SERVICE_ACCOUNT_JSON/);
+    expect(() => googleConfigFromEnv({ GOOGLE_SERVICE_ACCOUNT_JSON: '{"type":"authorized_user"}' })).toThrow(/не ключ службового/);
+  });
+
+  it("підписує JWT ключем службового акаунта з потрібними scopes", () => {
+    const jwt = signedAssertion(SA, 1_000);
+    const [h, c, sig] = jwt.split(".");
+    expect(JSON.parse(Buffer.from(h!, "base64url").toString())).toEqual({ alg: "RS256", typ: "JWT" });
+    expect(JSON.parse(Buffer.from(c!, "base64url").toString())).toEqual({
+      iss: SA.clientEmail,
+      scope: "https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/drive.readonly",
+      aud: "https://oauth2.googleapis.com/token",
+      iat: 1_000,
+      exp: 4_600,
+    });
+    expect(createVerify("RSA-SHA256").update(`${h}.${c}`).verify(publicKey, Buffer.from(sig!, "base64url"))).toBe(true);
+  });
+
+  it("підказує, з якою адресою поділитися, коли файл недоступний", async () => {
+    vi.stubGlobal("fetch", async (url: string) =>
+      url.includes("oauth2")
+        ? { ok: true, status: 200, json: async () => ({ access_token: "AT" }) }
+        : { ok: false, status: 404, text: async () => "File not found" },
+    );
+    await expect(new GoogleClient(SA).download("F1")).rejects.toThrow(/поділіться ним з prices@lirik\.iam\.gserviceaccount\.com/);
+  });
+
+  it("входить як службовий акаунт, кешує токен і читає всі аркуші одним batchGet", async () => {
     const calls = stub((url) => {
       if (url.includes("oauth2")) return { access_token: "AT", expires_in: 3600 };
       if (url.includes("fields=sheets")) return { sheets: [{ properties: { title: "Зміст", sheetId: 0 } }, { properties: { title: "Інвертори Гібридні", sheetId: 1 } }] };
       if (url.includes("values:batchGet")) return { valueRanges: [{ values: [["a", 1], [null, "b"]] }] };
       return {};
     });
-    const g = new GoogleClient({ clientId: "cid", clientSecret: "sec", refreshToken: "PRICES_RT" });
+    const g = new GoogleClient(SA);
     const sheets = await g.readAllSheets("SHEET", (t) => t !== "Зміст");
     expect([...sheets]).toEqual([["Інвертори Гібридні", [["a", "1"], ["", "b"]]]]);
     const tokenCalls = calls.filter((c) => c.url.includes("oauth2"));
     expect(tokenCalls).toHaveLength(1);
-    expect(String(tokenCalls[0]!.init.body)).toContain("refresh_token=PRICES_RT");
+    const body = new URLSearchParams(String(tokenCalls[0]!.init.body));
+    expect(body.get("grant_type")).toBe("urn:ietf:params:oauth:grant-type:jwt-bearer");
+    expect(body.get("assertion")?.split(".")).toHaveLength(3);
     const batch = calls.find((c) => c.url.includes("batchGet"))!;
     expect(new URL(batch.url).searchParams.getAll("ranges")).toEqual(["'Інвертори Гібридні'"]);
     expect((batch.init.headers as Record<string, string>).authorization).toBe("Bearer AT");
@@ -111,7 +157,7 @@ describe("GoogleClient", () => {
 
   it("шукає файли в папці зі спільними дисками, найновіші першими", async () => {
     const calls = stub((url) => (url.includes("oauth2") ? { access_token: "AT" } : { files: [{ id: "F1", name: "Електро_Дилер.xlsx" }] }));
-    const g = new GoogleClient({ clientId: "c", clientSecret: "s", refreshToken: "r" });
+    const g = new GoogleClient(SA);
     const files = await g.listFolder("FOLDER", "Електро_Дилер");
     expect(files[0]!.id).toBe("F1");
     const url = new URL(calls[1]!.url);
