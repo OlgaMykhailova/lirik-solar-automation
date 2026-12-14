@@ -48,3 +48,23 @@ Telegram-бот: генерує рахунок на оплату або вида
 [opencart/lirik-price-sync.php](opencart/lirik-price-sync.php) — окремий PHP-файл, який розробник сайту кладе в корінь liriksolar.com (інструкція: [opencart/INSTALL.md](opencart/INSTALL.md)). `GET` віддає товари, курси й статуси наявності; `POST` оновлює лише `price` / `quantity` / `stock_status_id` у таблиці `product` і чистить кеш `cache.product*`. Доступ: HTTPS + `Authorization: Bearer <токен>`.
 
 Тест на справжніх OpenCart 3.0.4.0 і 4.1.0.3 у Docker (PHP 5.6, 7.4, 8.2): `bash opencart/test/run.sh` (потрібні docker і PHP CLI з mysqli/gd на хості; прибирання — `bash opencart/test/run.sh clean`).
+
+## Оновлення цін: доступ до Google
+Скрипти цін (`src/prices`) входять у Google як **службовий акаунт**: окремий технічний користувач, який бачить лише ті таблиці й папки, якими з ним поділилися. Решта Диска власника йому недоступна. Доставки документів ботом це не стосується.
+
+1. [Google Cloud Console](https://console.cloud.google.com/) → той самий проєкт → **APIs & Services → Library**: увімкніть **Google Sheets API** і **Google Drive API**.
+2. **IAM & Admin → Service accounts → Create service account**, назва, наприклад, `lirik-prices` → Done (ролі проєкту не потрібні).
+3. Відкрийте акаунт → **Keys → Add key → Create new key → JSON**. Завантажиться файл ключа. Зберігайте його поза папкою репозиторію.
+4. `GOOGLE_SERVICE_ACCOUNT_JSON` у `.env`: шлях до файлу ключа (або весь його вміст одним рядком, так зручніше у Vercel).
+5. Поділіться з адресою службового акаунта (`client_email` у ключі, `…@….iam.gserviceaccount.com`), прибравши галочку «Сповістити»:
+
+| Що | Роль |
+|---|---|
+| [папка прайсів SUNFIX](https://drive.google.com/drive/folders/1T6pWfaaKosvY50P-Ht9WrT49P1V8WD82) | Читач |
+| [папка прайсів Altek](https://drive.google.com/drive/folders/1e4PqqUor4AGzS_hX0dWL3qtw40bzkygc) | Читач |
+| [таблиця Dolya](https://docs.google.com/spreadsheets/d/1Mt-FMjFO6p96hL_hJ-0SVuzupsf9wFeuN2OIo0oNq18) | Читач |
+| [таблиця Helius](https://docs.google.com/spreadsheets/d/1OpG0sPkM8oFXYCNgVCUp-EZx5AIhj0aS_WGVQahWrt8) | Читач |
+| [таблиця «Склад»](https://docs.google.com/spreadsheets/d/1-LgCn_4YaYnIBO1INxg6X2_RGh9GfsD_elCoUHAoKyo) | Читач |
+| [таблиця «Ціни нові»](https://docs.google.com/spreadsheets/d/1ZlK9kqAlU4JXYPVClp3wFTGFvUDFH9uDSRxMLfwiDQ8) і її тестові копії | Редактор |
+
+Якщо файл не відкрито, скрипт так і напише й назве адресу, з якою треба поділитися. Старий `GOOGLE_PRICES_REFRESH_TOKEN` більше не потрібен: видаліть його і відкличте старий дозвіл на [myaccount.google.com/permissions](https://myaccount.google.com/permissions).
